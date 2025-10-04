@@ -1,5 +1,3 @@
-# app.py
-# pip install fastapi uvicorn requests
 import json
 import time
 import hmac
@@ -8,18 +6,23 @@ import threading
 import queue
 import requests
 from typing import Optional, Dict, Any
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 # =======================
-# Config
+# Config via env or defaults (Render will set env vars)
 # =======================
-BASE_URL = "https://api.india.delta.exchange"  # or "https://api.delta.exchange" for Global
-DELTA_API_KEY = "YOUR_API_KEY_HERE"
-DELTA_API_SECRET = "YOUR_API_SECRET_HERE".encode("utf-8")
-WEBHOOK_TOKEN = "CHANGE_ME"  # put the same token in TradingView JSON
+import os
+BASE_URL = os.getenv("BASE_URL", "https://api.india.delta.exchange")  # or https://api.delta.exchange
+DELTA_API_KEY = os.getenv("DELTA_API_KEY", "")
+DELTA_API_SECRET_STR = os.getenv("DELTA_API_SECRET", "")
+WEBHOOK_TOKEN = os.getenv("WEBHOOK_TOKEN", "CHANGE_ME")
 
-POLL_INTERVAL_SEC = 0.8
+if not DELTA_API_SECRET_STR:
+    raise RuntimeError("DELTA_API_SECRET not set")
+DELTA_API_SECRET = DELTA_API_SECRET_STR.encode("utf-8")
+
+POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "0.8"))
 
 # =======================
 # Delta signing (official)
@@ -111,14 +114,13 @@ def get_live_size(product_id: int) -> int:
     return 0
 
 # =======================
-# Core trading flow
+# Trading logic
 # =======================
 def snap(price: float, tick: float, decimals: int) -> float:
     steps = round(price / tick)
     return round(steps * tick, decimals)
 
 def execute_trade(symbol: str, direction: str, entry: float, points: float, lots: int) -> str:
-    # 1) Resolve product and tick
     product = get_product(symbol)
     if not product:
         return f"Product not found: {symbol}"
@@ -127,7 +129,7 @@ def execute_trade(symbol: str, direction: str, entry: float, points: float, lots
     decimals = int(product.get("price_decimals", 2))
     side = "BUY" if direction.lower() == "long" else "SELL"
 
-    # 2) Place entry
+    # Entry
     try:
         if entry <= 0:
             resp = place_market(product_id, side, lots)
@@ -137,7 +139,7 @@ def execute_trade(symbol: str, direction: str, entry: float, points: float, lots
     except Exception as e:
         return f"Entry failed: {e}"
 
-    # 3) Wait for fill and read fill price
+    # Wait fill
     fill_price = None
     last_check = 0
     while True:
@@ -155,16 +157,14 @@ def execute_trade(symbol: str, direction: str, entry: float, points: float, lots
                     break
         except Exception as e:
             return f"Order check error: {e}"
-
     if fill_price is None:
         return "Unable to read fill price"
 
-    # 4) Immediately place reverse reduce-only limit at TP
+    # Reverse reduce-only limit TP
     if side == "BUY":
         tp_price = snap(fill_price + points, tick, decimals); exit_side = "SELL"
     else:
         tp_price = snap(fill_price - points, tick, decimals); exit_side = "BUY"
-
     try:
         live_size = get_live_size(product_id)
     except Exception:
@@ -179,7 +179,7 @@ def execute_trade(symbol: str, direction: str, entry: float, points: float, lots
         return f"Reverse TP placement failed: {e}"
 
 # =======================
-# FastAPI app + job queue
+# FastAPI + background queue
 # =======================
 class SignalIn(BaseModel):
     symbol: str = Field(..., description="e.g. SOLUSD")
@@ -215,7 +215,7 @@ def health():
     return {"ok": True}
 
 @app.post("/webhook")
-async def webhook(sig: SignalIn):
+def webhook(sig: SignalIn):
     if sig.token != WEBHOOK_TOKEN:
         raise HTTPException(status_code=401, detail="unauthorized")
     job_id = f"job-{int(time.time()*1000)}"

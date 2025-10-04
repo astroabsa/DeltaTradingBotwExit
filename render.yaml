@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: delta-web-bot
+    env: python
+    plan: free
+    region: frankfurt
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: "uvicorn app:app --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: BASE_URL
+        value: https://api.india.delta.exchange
+      - key: DELTA_API_KEY
+        sync: false
+      - key: DELTA_API_SECRET
+        sync: false
+      - key: WEBHOOK_TOKEN
+        value: CHANGE_ME
